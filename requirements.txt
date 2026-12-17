@@ -1,0 +1,7 @@
+streamlit>=1.40.0
+keras>=3.0.0
+numpy>=1.26.0
+pillow>=10.0.0
+opencv-python-headless>=4.9.0
+# Keras 3 backend (use TensorFlow >=2.16 or PyTorch):
+torch>=2.2.0

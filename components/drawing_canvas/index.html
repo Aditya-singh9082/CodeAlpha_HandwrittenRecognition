@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+    }
+    .wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 0 8px 0;
+      width: 100%;
+    }
+    .canvas-frame {
+      position: relative;
+      max-width: 100%;
+      border-radius: 12px;
+      padding: 3px;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    }
+    canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      background: #000000;
+      border-radius: 9px;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 12px;
+      pointer-events: none;
+      color: rgba(255, 255, 255, 0.28);
+      font-size: 14px;
+      letter-spacing: 0.3px;
+      transition: opacity 0.15s ease;
+    }
+    .hint.hidden {
+      opacity: 0;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+      max-width: 340px;
+      justify-content: center;
+    }
+    button {
+      flex: 1;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(30, 41, 59, 0.85);
+      color: #f8fafc;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.05s ease;
+    }
+    button:hover:not(:disabled) {
+      background: rgba(51, 65, 85, 0.95);
+      border-color: rgba(148, 163, 184, 0.65);
+    }
+    button:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrapper" id="root">
+    <div class="canvas-frame">
+      <canvas id="canvas" width="280" height="280"></canvas>
+      <div class="hint" id="hint">Draw a digit (0–9) here</div>
+    </div>
+    <div class="toolbar">
+      <button type="button" id="undoBtn" disabled>Undo</button>
+      <button type="button" id="clearBtn" disabled>Clear</button>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const hint = document.getElementById("hint");
+    const undoBtn = document.getElementById("undoBtn");
+    const clearBtn = document.getElementById("clearBtn");
+
+    let strokeWidth = 18;
+    let isDrawing = false;
+    let lastPoint = null;
+    let history = [];
+    let lastClearToken = null;
+
+    function sendMessage(type, payload = {}) {
+      window.parent.postMessage(
+        Object.assign({ isStreamlitMessage: true, type }, payload),
+        "*"
+      );
+    }
+
+    function setFrameHeight() {
+      const h = document.getElementById("root").scrollHeight + 4;
+      sendMessage("streamlit:setFrameHeight", { height: h });
+    }
+
+    function initCanvas(width, height) {
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      history = [];
+      updateUI();
+    }
+
+    function hasInk() {
+      return history.length > 0;
+    }
+
+    function updateUI() {
+      const drawn = hasInk();
+      hint.classList.toggle("hidden", drawn);
+      undoBtn.disabled = !drawn;
+      clearBtn.disabled = !drawn;
+    }
+
+    function emitCanvas() {
+      updateUI();
+      if (!hasInk()) {
+        sendMessage("streamlit:setComponentValue", {
+          value: null,
+          dataType: "json",
+        });
+        return;
+      }
+      sendMessage("streamlit:setComponentValue", {
+        value: canvas.toDataURL("image/png"),
+        dataType: "json",
+      });
+    }
+
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: ((e.clientX - rect.left) / rect.width) * canvas.width,
+        y: ((e.clientY - rect.top) / rect.height) * canvas.height,
+      };
+    }
+
+    function drawSegment(from, to) {
+      ctx.strokeStyle = "#ffffff";
+      ctx.fillStyle = "#ffffff";
+      ctx.lineWidth = strokeWidth;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+
+      if (from.x === to.x && from.y === to.y) {
+        ctx.beginPath();
+        ctx.arc(to.x, to.y, strokeWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      history.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      if (history.length > 40) {
+        history.shift();
+      }
+      isDrawing = true;
+      lastPoint = getPos(e);
+      drawSegment(lastPoint, lastPoint);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!isDrawing) return;
+      e.preventDefault();
+      const pt = getPos(e);
+      drawSegment(lastPoint, pt);
+      lastPoint = pt;
+    });
+
+    function finishStroke(e) {
+      if (!isDrawing) return;
+      isDrawing = false;
+      lastPoint = null;
+      if (e && canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      emitCanvas();
+    }
+
+    canvas.addEventListener("pointerup", finishStroke);
+    canvas.addEventListener("pointercancel", finishStroke);
+
+    undoBtn.addEventListener("click", () => {
+      if (history.length === 0) return;
+      const prev = history.pop();
+      ctx.putImageData(prev, 0, 0);
+      emitCanvas();
+    });
+
+    clearBtn.addEventListener("click", () => {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      history = [];
+      emitCanvas();
+    });
+
+    window.addEventListener("message", (event) => {
+      const data = event.data;
+      if (!data || data.type !== "streamlit:render") return;
+
+      const args = data.args || {};
+      if (typeof args.stroke_width === "number") {
+        strokeWidth = args.stroke_width;
+      }
+      if (typeof args.placeholder === "string") {
+        hint.textContent = args.placeholder;
+      }
+
+      const fallbackSize = typeof args.canvas_size === "number" ? args.canvas_size : 280;
+      const width = typeof args.canvas_width === "number" ? args.canvas_width : fallbackSize;
+      const height = typeof args.canvas_height === "number" ? args.canvas_height : fallbackSize;
+
+      if (canvas.width !== width || canvas.height !== height) {
+        initCanvas(width, height);
+        sendMessage("streamlit:setComponentValue", {
+          value: null,
+          dataType: "json",
+        });
+      }
+
+      if (args.clear_token !== undefined && args.clear_token !== lastClearToken) {
+        if (lastClearToken !== null) {
+          initCanvas(width, height);
+          sendMessage("streamlit:setComponentValue", {
+            value: null,
+            dataType: "json",
+          });
+        }
+        lastClearToken = args.clear_token;
+      }
+      requestAnimationFrame(setFrameHeight);
+    });
+
+    initCanvas(280, 280);
+    sendMessage("streamlit:componentReady", { apiVersion: 1 });
+    setTimeout(setFrameHeight, 50);
+  </script>
+</body>
+</html>
